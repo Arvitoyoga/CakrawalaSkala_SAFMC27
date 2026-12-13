@@ -1,247 +1,301 @@
-#include "pedal_reader.h"
+#include <stddef.h>
 
+#include "pedal_reader.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
 
+#define PEDAL_MAX_TAPS 6U
+
 typedef struct {
-    int     gpio;
-    bool    raw_state;
-    bool    stable_state;
-    int64_t last_change_ms;
-    int64_t press_time_ms;
-} pedal_btn_t;
+    int gpio;
+    bool raw;
+    bool down;
+    int64_t changed;
+} button_t;
 
-static pedal_btn_t s_left;
-static pedal_btn_t s_right;
-static bool        s_active_low     = true;
-static uint32_t    s_debounce_ms    = PEDAL_DEFAULT_DEBOUNCE_MS;
-static uint32_t    s_tap_window_ms  = PEDAL_DEFAULT_TAP_WINDOW_MS;
-static uint32_t    s_hold_ms        = PEDAL_DEFAULT_HOLD_MS;
-static uint32_t    s_both_window_ms = PEDAL_DEFAULT_BOTH_WINDOW_MS;
-static bool        s_initialized    = false;
+typedef enum {
+    G_IDLE,
+    G_SINGLE,
+    G_CHORD,
+    G_HOLD,
+    G_BLOCKED
+} gesture_t;
 
-/* State pengelompokan ketukan & hold */
-static bool         s_hold_active     = false;
-static pedal_side_t s_hold_side       = PEDAL_LEFT;
-
-static bool         s_combo_active    = false;  /* sedang mengumpulkan tap biasa */
-static pedal_side_t s_combo_side      = PEDAL_LEFT;
-static bool         s_click_both      = false;
-static uint8_t      s_tap_count       = 0;
-static int64_t      s_last_release_ms = 0;
+static button_t b[2];
+static pedal_config_t cfg;
+static bool ready;
+static gesture_t state;
+static pedal_side_t anchor;
+static pedal_side_t series_side;
+static int64_t started;
+static int64_t last_release;
+static uint8_t taps;
+static uint8_t batch;
+static bool chord_releasing;
+static bool other_pressed;
 
 static int64_t now_ms(void)
 {
-    return esp_timer_get_time() / 1000LL;
+    return esp_timer_get_time() / 1000;
 }
 
-static bool read_pressed(const pedal_btn_t *b)
+static bool pressed(int pin)
 {
-    int level = gpio_get_level((gpio_num_t)b->gpio);
-    return s_active_low ? (level == 0) : (level != 0);
+    return (gpio_get_level((gpio_num_t)pin) == 0) == cfg.active_low;
 }
 
-static void update_btn(pedal_btn_t *b, int64_t t, bool *pressed, bool *released)
+static void update(button_t *p, int64_t t, bool *rise, bool *fall)
 {
-    *pressed = false;
-    *released = false;
+    *rise = false;
+    *fall = false;
 
-    bool raw = read_pressed(b);
-    if (raw != b->raw_state) {
-        b->raw_state = raw;
-        b->last_change_ms = t;
+    bool raw = pressed(p->gpio);
+    if (raw != p->raw) {
+        p->raw = raw;
+        p->changed = t;
     }
 
-    if ((t - b->last_change_ms) >= (int64_t)s_debounce_ms && raw != b->stable_state) {
-        b->stable_state = raw;
-        if (raw) {
-            b->press_time_ms = t;
-            *pressed = true;
-        } else {
-            *released = true;
-        }
+    if (raw != p->down && t - p->changed >= cfg.debounce_ms) {
+        p->down = raw;
+        *rise = raw;
+        *fall = !raw;
     }
+}
+
+static void block(void)
+{
+    state = G_BLOCKED;
+    taps = 0;
+    batch = 0;
+}
+
+static void add_tap(pedal_side_t side, int64_t t)
+{
+    if ((taps && series_side != side) || taps >= PEDAL_MAX_TAPS) {
+        block();
+        return;
+    }
+
+    series_side = side;
+    ++taps;
+    last_release = t;
+    state = G_IDLE;
 }
 
 esp_err_t pedal_begin(int gpio_left, int gpio_right)
 {
-    pedal_config_t cfg = {
-        .gpio_left      = gpio_left,
-        .gpio_right     = gpio_right,
-        .active_low     = true,
-        .debounce_ms    = PEDAL_DEFAULT_DEBOUNCE_MS,
-        .tap_window_ms  = PEDAL_DEFAULT_TAP_WINDOW_MS,
-        .hold_ms        = PEDAL_DEFAULT_HOLD_MS,
-        .both_window_ms = PEDAL_DEFAULT_BOTH_WINDOW_MS,
+    const pedal_config_t config = {
+        .gpio_left = gpio_left,
+        .gpio_right = gpio_right,
+        .active_low = true
     };
-    return pedal_begin_cfg(&cfg);
+    return pedal_begin_cfg(&config);
 }
 
-esp_err_t pedal_begin_cfg(const pedal_config_t *cfg)
+esp_err_t pedal_begin_cfg(const pedal_config_t *config)
 {
-    if (cfg == NULL || cfg->gpio_left < 0 || cfg->gpio_right < 0) {
+    ready = false;
+    if (!config || !GPIO_IS_VALID_GPIO(config->gpio_left) ||
+        !GPIO_IS_VALID_GPIO(config->gpio_right) ||
+        config->gpio_left == config->gpio_right) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    uint64_t mask = (1ULL << cfg->gpio_left) | (1ULL << cfg->gpio_right);
-    gpio_config_t io_cfg = {
-        .pin_bit_mask = mask,
-        .mode         = GPIO_MODE_INPUT,
-        .pull_up_en   = cfg->active_low ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
-        .pull_down_en = cfg->active_low ? GPIO_PULLDOWN_DISABLE : GPIO_PULLDOWN_ENABLE,
-        .intr_type    = GPIO_INTR_DISABLE,
-    };
+    cfg = *config;
+    if (!cfg.debounce_ms) {
+        cfg.debounce_ms = PEDAL_DEFAULT_DEBOUNCE_MS;
+    }
+    if (!cfg.tap_window_ms) {
+        cfg.tap_window_ms = PEDAL_DEFAULT_TAP_WINDOW_MS;
+    }
+    if (!cfg.hold_ms) {
+        cfg.hold_ms = PEDAL_DEFAULT_HOLD_MS;
+    }
+    if (!cfg.both_window_ms) {
+        cfg.both_window_ms = PEDAL_DEFAULT_BOTH_WINDOW_MS;
+    }
+    if (cfg.hold_ms <= cfg.both_window_ms) {
+        return ESP_ERR_INVALID_ARG;
+    }
 
-    esp_err_t err = gpio_config(&io_cfg);
+    gpio_config_t io = {
+        .pin_bit_mask = (1ULL << cfg.gpio_left) | (1ULL << cfg.gpio_right),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = cfg.active_low ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
+        .pull_down_en = cfg.active_low ? GPIO_PULLDOWN_DISABLE : GPIO_PULLDOWN_ENABLE,
+        .intr_type = GPIO_INTR_DISABLE
+    };
+    esp_err_t err = gpio_config(&io);
     if (err != ESP_OK) {
         return err;
     }
 
-    s_active_low     = cfg->active_low;
-    s_debounce_ms    = (cfg->debounce_ms > 0) ? cfg->debounce_ms : PEDAL_DEFAULT_DEBOUNCE_MS;
-    s_tap_window_ms  = (cfg->tap_window_ms > 0) ? cfg->tap_window_ms : PEDAL_DEFAULT_TAP_WINDOW_MS;
-    s_hold_ms        = (cfg->hold_ms > 0) ? cfg->hold_ms : PEDAL_DEFAULT_HOLD_MS;
-    s_both_window_ms = (cfg->both_window_ms > 0) ? cfg->both_window_ms : PEDAL_DEFAULT_BOTH_WINDOW_MS;
-
     int64_t t = now_ms();
-    s_left  = (pedal_btn_t){ .gpio = cfg->gpio_left,  .last_change_ms = t, .press_time_ms = t };
-    s_right = (pedal_btn_t){ .gpio = cfg->gpio_right, .last_change_ms = t, .press_time_ms = t };
+    b[0] = (button_t){.gpio = cfg.gpio_left, .changed = t};
+    b[1] = (button_t){.gpio = cfg.gpio_right, .changed = t};
+    for (int i = 0; i < 2; ++i) {
+        b[i].down = b[i].raw = pressed(b[i].gpio);
+    }
 
-    s_left.raw_state     = read_pressed(&s_left);
-    s_left.stable_state  = s_left.raw_state;
-    s_right.raw_state    = read_pressed(&s_right);
-    s_right.stable_state = s_right.raw_state;
-
-    s_hold_active     = false;
-    s_combo_active    = false;
-    s_click_both      = false;
-    s_tap_count       = 0;
-    s_last_release_ms = t;
-    s_initialized     = true;
+    state = (b[0].down || b[1].down) ? G_BLOCKED : G_IDLE;
+    taps = 0;
+    batch = 0;
+    other_pressed = false;
+    chord_releasing = false;
+    ready = true;
     return ESP_OK;
 }
 
 bool pedal_poll(pedal_event_t *out)
 {
-    if (!s_initialized || out == NULL) {
+    if (!ready || !out) {
         return false;
     }
 
     int64_t t = now_ms();
-    bool l_press = false, l_rel = false;
-    bool r_press = false, r_rel = false;
-
-    update_btn(&s_left, t, &l_press, &l_rel);
-    update_btn(&s_right, t, &r_press, &r_rel);
-
-    bool l_down = s_left.stable_state;
-    bool r_down = s_right.stable_state;
-
-    /* 1. Mode hold + tap aktif */
-    if (s_hold_active) {
-        bool hold_rel  = (s_hold_side == PEDAL_LEFT) ? l_rel : r_rel;
-        bool other_rel = (s_hold_side == PEDAL_LEFT) ? r_rel : l_rel;
-        bool other_dn  = (s_hold_side == PEDAL_LEFT) ? r_down : l_down;
-        pedal_side_t other_side = (s_hold_side == PEDAL_LEFT) ? PEDAL_RIGHT : PEDAL_LEFT;
-
-        if (other_rel) {
-            s_tap_count++;
-            s_last_release_ms = t;
-        }
-
-        if (hold_rel) {
-            s_hold_active = false;
-            if (s_tap_count > 0) {
-                out->side        = other_side;
-                out->taps        = s_tap_count;
-                out->hold_active = true;
-                out->hold_side   = s_hold_side;
-                s_tap_count      = 0;
-                return true;
-            }
-            return false;
-        }
-
-        if (s_tap_count > 0 && !other_dn &&
-            (t - s_last_release_ms) >= (int64_t)s_tap_window_ms) {
-            out->side        = other_side;
-            out->taps        = s_tap_count;
-            out->hold_active = true;
-            out->hold_side   = s_hold_side;
-            s_tap_count      = 0;
-            return true;
-        }
-        return false;
+    bool rise[2];
+    bool fall[2];
+    for (int i = 0; i < 2; ++i) {
+        update(&b[i], t, &rise[i], &fall[i]);
     }
 
-    /* 2. Cek apakah salah satu pedal masuk mode hold (hanya satu pedal ditekan lama) */
-    if (l_down && !r_down && !s_combo_active &&
-        (t - s_left.press_time_ms) >= (int64_t)s_hold_ms) {
-        s_hold_active = true;
-        s_hold_side   = PEDAL_LEFT;
-        s_tap_count   = 0;
-        return false;
-    }
-    if (r_down && !l_down && !s_combo_active &&
-        (t - s_right.press_time_ms) >= (int64_t)s_hold_ms) {
-        s_hold_active = true;
-        s_hold_side   = PEDAL_RIGHT;
-        s_tap_count   = 0;
-        return false;
+    bool any = b[0].down || b[1].down;
+    bool emitted = false;
+
+    if (state == G_IDLE && taps && t - last_release >= cfg.tap_window_ms) {
+        *out = (pedal_event_t){
+            .side = series_side,
+            .taps = taps,
+            .hold_active = false,
+            .hold_side = PEDAL_LEFT
+        };
+        taps = 0;
+        emitted = true;
     }
 
-    /* 3. Mode tap biasa (LEFT, RIGHT, atau BOTH) */
-    if (l_press && r_down) {
-        int64_t diff = t - s_right.press_time_ms;
-        if (diff <= (int64_t)s_both_window_ms) {
-            s_click_both = true;
+    switch (state) {
+    case G_BLOCKED:
+        if (!any) {
+            state = G_IDLE;
         }
-    } else if (r_press && l_down) {
-        int64_t diff = t - s_left.press_time_ms;
-        if (diff <= (int64_t)s_both_window_ms) {
-            s_click_both = true;
+        break;
+
+    case G_IDLE:
+        if (rise[0] && rise[1]) {
+            state = G_CHORD;
+            chord_releasing = false;
+            started = t;
+        } else if (rise[0] || rise[1]) {
+            anchor = rise[0] ? PEDAL_LEFT : PEDAL_RIGHT;
+            state = G_SINGLE;
+            started = t;
         }
-    }
+        break;
 
-    if (l_rel || r_rel) {
-        /* Hitung satu klik ketika kedua pedal sudah dilepas */
-        if (!l_down && !r_down) {
-            pedal_side_t this_side = s_click_both ? PEDAL_BOTH : (l_rel ? PEDAL_LEFT : PEDAL_RIGHT);
-            s_click_both = false;
-
-            if (!s_combo_active) {
-                s_combo_active = true;
-                s_combo_side   = this_side;
-                s_tap_count    = 1;
-            } else if (s_combo_side == this_side) {
-                s_tap_count++;
+    case G_SINGLE: {
+        unsigned a = (unsigned)anchor;
+        unsigned o = 1U - a;
+        if (rise[o]) {
+            if (!b[a].down) {
+                block();
+            } else if (t - started <= cfg.both_window_ms) {
+                state = G_CHORD;
+                chord_releasing = false;
+            } else if (t - started >= cfg.hold_ms && !taps) {
+                state = G_HOLD;
+                batch = 0;
+                other_pressed = true;
             } else {
-                /* Sisi berubah: keluarkan event sebelumnya dulu */
-                out->side        = s_combo_side;
-                out->taps        = s_tap_count;
-                out->hold_active = false;
-                out->hold_side   = PEDAL_LEFT;
-
-                s_combo_side      = this_side;
-                s_tap_count       = 1;
-                s_last_release_ms = t;
-                return true;
+                block();
             }
-            s_last_release_ms = t;
+        } else if (fall[a]) {
+            if (t - started >= cfg.hold_ms) {
+                block();
+            } else {
+                add_tap(anchor, t);
+            }
+        } else if (t - started >= cfg.hold_ms) {
+            if (taps) {
+                block();
+            } else {
+                state = G_HOLD;
+                batch = 0;
+                other_pressed = false;
+            }
         }
+        break;
     }
 
-    if (s_combo_active && !l_down && !r_down &&
-        (t - s_last_release_ms) >= (int64_t)s_tap_window_ms) {
-        out->side        = s_combo_side;
-        out->taps        = s_tap_count;
-        out->hold_active = false;
-        out->hold_side   = PEDAL_LEFT;
+    case G_CHORD:
+        if ((rise[0] || rise[1]) && chord_releasing) {
+            block();
+            break;
+        }
+        if (fall[0] || fall[1]) {
+            chord_releasing = true;
+        }
+        if (t - started >= cfg.hold_ms) {
+            block();
+        } else if (!any) {
+            add_tap(PEDAL_BOTH, t);
+        }
+        break;
 
-        s_combo_active = false;
-        s_tap_count    = 0;
-        return true;
+    case G_HOLD: {
+        unsigned a = (unsigned)anchor;
+        unsigned o = 1U - a;
+
+        if (fall[a]) {
+            if (b[o].down || other_pressed) {
+                
+                block();
+                break;
+            }
+            if (batch > 0) {
+                *out = (pedal_event_t){
+                    .side = (pedal_side_t)o,
+                    .taps = batch,
+                    .hold_active = true,
+                    .hold_side = anchor
+                };
+                emitted = true;
+            }
+            batch = 0;
+            state = G_IDLE;
+            break;
+        }
+
+        if (rise[o]) {
+            other_pressed = true;
+        }
+        if (fall[o] && other_pressed) {
+            other_pressed = false;
+            if (batch >= PEDAL_MAX_TAPS) {
+                block();
+                break;
+            }
+            ++batch;
+        }
+        break;
+    }
     }
 
-    return false;
+    return emitted;
+}
+
+pedal_status_t pedal_get_status(void)
+{
+    if (!ready) {
+        return (pedal_status_t){0};
+    }
+
+    return (pedal_status_t){
+        .ready = true,
+        .left_down = b[PEDAL_LEFT].down,
+        .right_down = b[PEDAL_RIGHT].down,
+        .hold_active = state == G_HOLD,
+        .hold_side = state == G_HOLD ? anchor : PEDAL_LEFT,
+        .batch_count = state == G_HOLD ? batch : 0,
+        .blocked = state == G_BLOCKED
+    };
 }
