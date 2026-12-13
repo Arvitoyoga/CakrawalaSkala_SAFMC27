@@ -11,9 +11,25 @@
    - **[TBD]** = belum diputuskan. Jangan diimplementasi sebagai perilaku final; tulis `TODO(confirm)` dan tanyakan ke pemilik proyek.
    - **[SAAT KODING]** = nilai/pilihan yang memang ditentukan saat pengkodean atau lewat uji coba (trial and error). Agent boleh mengusulkan nilai awal,
      wajib berupa parameter/konstanta bernama, dan mencantumkannya di ringkasan pekerjaan.
-3. Pin mapping ada di file Excel `PRS_Pin_Mapping` (sheet per node). Baca dari sana atau minta file-nya. Jangan menentukan pin sendiri.
+3. Untuk PCB final, acuan GPIO adalah Excel `PRS_Pin_Mapping` (sheet per node). Untuk sementara, gunakan pin firmware lama sesuai tabel di bawah.
 4. Default aman: semua output (motor, servo, laser, buzzer) **OFF/netral saat boot** dan saat link hilang.
 5. Satu hal per library: setiap library di bagian 8 dibuat sebagai komponen ESP-IDF terpisah yang bisa dipakai ulang oleh semua node.
+
+### Acuan GPIO sementara
+
+Ketiga proyek lama di direktori induk memakai target `esp32c3`. Untuk uji sementara, Drone memakai ESP32-C3 sesuai konfirmasi tim. Nomor di tabel adalah GPIO pada PCB lama, dilihat dari sisi ESP32-C3.
+
+| Node dan sumber | Fungsi | GPIO pada PCB lama |
+|---|---|---|
+| Control · `../SAFMC27_MainControl/main/main.c` | Pedal kiri / kanan (aktif LOW), PPM keluar | 21 / 20, PPM 2. Konsol lama memakai USB Serial/JTAG. |
+| Control · sumber yang sama | OLED SDA / SCL, buzzer (aktif HIGH) | 0 / 1, buzzer 8 |
+| PRS · `../SAFMC27_PRS_BeanBag/main/main.c` | Enable motor bersama, servo dock Pantry | Enable 1, servo 20 |
+| PRS · sumber yang sama | Limit switch dock / tombol manual | 21 / 9 (terpisah pada PCB lama) |
+| Drone · `../SAFMC27_Drone/main/main.c` (diagnostik MSP) | UART1 RX / TX | 5 / 6 |
+| Drone · `SAFMC27_Drone`, revisi `b573aa1`, `main/main.c` | Servo slot 1 sampai 6 | 0, 21, 20, 10, 3, 1 sesuai urutan slot |
+
+- PRS — `// TODO(confirm):` tentukan RX ELRS, ADC baterai, GPIO motor langsung dan pin bersama limit switch/tombol boot pada PCB baru (§3.5). PRS lama memakai LoRa dan memilih motor dengan bit shift register.
+- Drone — `// TODO(confirm):` tentukan GPIO laser dan pemetaan MSP/servo pada ESP32 DevKit V1 (§3.6). GPIO6 pada ESP32 klasik digunakan untuk flash. Pemetaan C3 di atas hanya berlaku untuk board lama.
 
 ---
 
