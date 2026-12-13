@@ -1,7 +1,5 @@
 # AGENTS.md — SAFMC 2027 Man-Machine (Tim CAKSA)
 
----
-
 ## 0. Aturan kerja untuk agent (baca dulu)
 
 1. **Jangan mengarang.** Pin GPIO, nilai timing, tipe OLED, urutan jalur, dan perilaku yang tidak tertulis di dokumen ini
@@ -274,27 +272,25 @@ Aturan tambahan:
 - Jika tidak ada frame ELRS valid lebih lama dari batas tertentu, PRS mematikan semua motor. Batas waktu (`LINK_TIMEOUT_MS`) dan timeout motor: **[SAAT KODING]**.
 - Motor yang dipilih untuk satu cmd pick berjalan **bersamaan** **[FIX]**.
 
-### 7.1 Pemilihan jalur dan slot di PRS (menjaga CoG drone)
+### 7.1 Pemilihan jalur dan slot di PRS (berurutan)
 
-Pemilihan dilakukan **merata** agar pusat massa (CoG) drone tetap aman **[FIX]**. Karena drop drone sekuensial dan PRS tidak tahu isi drone,
-PRS yang menentukan pola isi slot, dan pilot memakai cmd 7/8 (skip) saat drop untuk melewati slot yang kosong.
+Pemilihan jalur **tidak mempertimbangkan CoG** **[FIX]**. Alasannya: saat drop, drone harus tahu slot mana yang berisi, sedangkan drone hanya menjatuhkan slot
+secara sekuensial. Karena itu pengisian slot oleh PRS juga **berurutan**.
 
 Aturan dasar **[FIX]**: setiap jalur **selalu bertemu slot yang sama** (jalur ke-k ↔ slot ke-k). Jika sebuah jalur sudah kosong, slot itu **tidak bisa diisi lagi**
-dari PRS tersebut sampai PRS diisi ulang. Jadi ketersediaan slot sepenuhnya ditentukan oleh `lane_used[]`; tidak ada pelacakan slot terisi di sisi drone.
+dari PRS tersebut sampai PRS diisi ulang. Ketersediaan slot sepenuhnya ditentukan oleh `lane_used[]`.
 
 Algoritma **[USULAN]**:
 1. Pada set aktif, jalur ke-k bertemu slot ke-k (Pantry: set hijau atau merah sesuai cmd; Ice Maker dan Oven: satu set 6 jalur).
 2. Tiap PRS menyimpan `lane_used[]` (payload di jalur itu sudah dikirim). Pantry menyimpannya terpisah per set warna.
-3. Kandidat = slot yang jalurnya (pada set aktif) belum terpakai.
-4. Untuk "pick n", pilih n slot kandidat yang meminimalkan |Σ vektor posisi| dari n slot yang dipilih pada cmd itu.
-   Vektor slot k = (cos θ, sin θ) dengan θ = (k − 1) × 60°. Jika seri, pilih himpunan dengan nomor slot terkecil.
-   Contoh bila semua jalur masih tersedia: n=1 → {1}; n=2 → {1, 4}; n=3 → {1, 3, 5}; n=4 → {1, 2, 4, 5}; n=6 → semua.
-5. Jika kandidat kurang dari n, kirim sebanyak yang tersedia.
-6. **`lane_used[]` tidak direset otomatis** **[FIX]**. Payload di PRS tidak selalu diisi ulang, jadi pemilihan **melanjutkan** dari kondisi sebelumnya.
+3. "Pick n": pilih n jalur yang masih tersedia dengan **nomor terkecil** (urutan slot 1 → 6, searah penomoran). Motor yang terpilih berjalan bersamaan.
+4. Jika jalur tersedia kurang dari n, kirim sebanyak yang tersedia.
+5. **`lane_used[]` tidak direset otomatis** **[FIX]**. Payload di PRS tidak selalu diisi ulang, jadi pemilihan **melanjutkan** dari kondisi sebelumnya.
    `lane_used[]` hanya direset oleh **cmd 6 dari Control** (berlaku untuk semua PRS) ketika payload diisi ulang secara manual; tidak ada reset lokal di PRS **[FIX]**.
 
-Batasan yang diketahui: keseimbangan dihitung per cmd pick (satu batch). Beberapa "pick 1" berturut-turut dalam satu sesi dock akan mengisi slot tersedia terkecil
-satu per satu, jadi tidak dijamin seimbang secara kumulatif. Untuk pick lebih dari satu, gunakan cmd 3/4 atau cmd 7/8.
+Keselarasan dengan drone: pick dan drop sama-sama berurutan dan sama-sama melanjutkan. Contoh di Pantry: pick 3 hijau mengisi slot 1, 2, 3; drone men-drop slot 1, 2, 3
+(penunjuk drone kini di slot 4); pick 3 hijau berikutnya mengisi slot 4, 5, 6, selaras dengan penunjuk drone. Bila tidak selaras (mis. berganti set warna di Pantry
+atau ada jalur yang sudah kosong), pilot menggeser penunjuk drone dengan cmd 7/8 (lewati n slot) saat drop.
 ---
 
 ## 8. Library yang harus dibuat
