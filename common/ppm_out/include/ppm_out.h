@@ -25,6 +25,17 @@ typedef struct {
 esp_err_t ppm_init(const ppm_config_t *cfg);
 void ppm_set_channel(uint8_t ch,uint16_t us); /* 1-based */
 void ppm_set_all(const uint16_t *us,uint8_t n); /* atomic snapshot update */
+typedef struct {
+    uint32_t frames_completed;
+    uint32_t tx_errors;
+    uint32_t fallback_frames;
+    uint32_t max_submit_interval_us; /* software timing, not GPIO waveform */
+    uint32_t publisher_age_ms;
+    esp_err_t last_error;
+    bool fallback_active;
+    bool running;
+} ppm_diagnostics_t;
+bool ppm_get_diagnostics(ppm_diagnostics_t *out);
 bool ppm_is_running(void); /* local driver state, NOT radio/receiver status */
 #ifdef __cplusplus
 }

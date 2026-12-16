@@ -273,7 +273,7 @@ static void log_channels(const control_tx_t *s)
 {
     const uint16_t *ch = s->ch;
 
-    ESP_LOGI(TAG, "%s CH8=%u CH10=%u CH11=%u CH12=%u CH13=%u CH14=%u",
+    ESP_LOGI(TAG, "%s CH7=%u CH10=%u CH11=%u CH12=%u CH13=%u CH14=%u",
              phases[s->phase],
              (unsigned)ch[0], (unsigned)ch[1], (unsigned)ch[2],
              (unsigned)ch[3], (unsigned)ch[4], (unsigned)ch[5]);
@@ -517,13 +517,13 @@ static void display_rows(const display_state_t *d,
     snprintf(rows[4], sizeof(rows[4]), "---- CHANNEL US -----");
 
     if (!d->ppm_running) {
-        snprintf(rows[5], sizeof(rows[5]), "CH08:----   CH10:----");
+        snprintf(rows[5], sizeof(rows[5]), "CH07:----   CH10:----");
         snprintf(rows[6], sizeof(rows[6]), "CH11:----   CH12:----");
         snprintf(rows[7], sizeof(rows[7]), "CH13:----   CH14:----");
         return;
     }
 
-    snprintf(rows[5], sizeof(rows[5]), "CH08:%04u   CH10:%04u",
+    snprintf(rows[5], sizeof(rows[5]), "CH07:%04u   CH10:%04u",
              (unsigned)ch[PPM_CAM], (unsigned)ch[PPM_SINGLE]);
     snprintf(rows[6], sizeof(rows[6]), "CH11:%04u   CH12:%04u",
              (unsigned)ch[PPM_ALL], (unsigned)ch[PPM_BATCH]);

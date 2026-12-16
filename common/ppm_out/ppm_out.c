@@ -51,6 +51,34 @@ static uint16_t s_ch[PPM_MAX_CHANNELS];
 static uint16_t s_idle[PPM_MAX_CHANNELS];
 static bool s_invert, s_running, s_started;
 static int64_t s_last_update;
+static ppm_diagnostics_t s_diag;
+
+/* Called with s_mux held. Avoid reviving stale channels on partial updates. */
+static bool expired_at(int64_t now)
+{
+    return s_timeout && now - s_last_update >= s_timeout;
+}
+
+static void clear_expired_channels(int64_t now)
+{
+    if (expired_at(now)) {
+        for (uint8_t i = 0; i < s_n; ++i) s_ch[i] = s_idle[i];
+    }
+}
+
+bool ppm_get_diagnostics(ppm_diagnostics_t *out)
+{
+    if (!out) return false;
+    portENTER_CRITICAL(&s_mux);
+    bool started = s_started;
+    *out = s_diag;
+    int64_t now = esp_timer_get_time() / 1000;
+    int64_t age = now - s_last_update;
+    out->publisher_age_ms = !started || age < 0 ? 0 : age > UINT32_MAX ? UINT32_MAX : (uint32_t)age;
+    out->running = s_running;
+    portEXIT_CRITICAL(&s_mux);
+    return started;
+}
 
 /* Immutable while the current RMT transaction is in flight. */
 static uint16_t s_frame_channels[PPM_MAX_CHANNELS];
@@ -67,7 +95,9 @@ static void snapshot(uint16_t *out)
 {
     int64_t now = esp_timer_get_time() / 1000;
     portENTER_CRITICAL(&s_mux);
-    bool expired = s_timeout && now - s_last_update >= s_timeout;
+    bool expired = expired_at(now);
+    s_diag.fallback_active = expired;
+    if (expired) ++s_diag.fallback_frames;
     for (uint8_t i = 0; i < s_n; i++) {
         out[i] = expired ? s_idle[i] : s_ch[i];
     }
@@ -140,8 +170,18 @@ static void tx_task(void *arg)
              (unsigned)s_n, (unsigned long)s_frame, (unsigned)s_pulse);
 
     esp_err_t err = ESP_OK;
+    int64_t last_submit = 0;
     while (err == ESP_OK) {
         snapshot(s_frame_channels);
+        int64_t submitted = esp_timer_get_time();
+        if (last_submit) {
+            int64_t interval = submitted - last_submit;
+            portENTER_CRITICAL(&s_mux);
+            if (interval > s_diag.max_submit_interval_us)
+                s_diag.max_submit_interval_us = interval > UINT32_MAX ? UINT32_MAX : (uint32_t)interval;
+            portEXIT_CRITICAL(&s_mux);
+        }
+        last_submit = submitted;
         err = rmt_transmit(s_tx, s_enc, s_frame_channels,
                            s_n * sizeof(uint16_t), &tx_cfg);
         if (err == ESP_OK) {
@@ -149,11 +189,18 @@ static void tx_task(void *arg)
              * ESP-IDF expects milliseconds, not FreeRTOS ticks.
              */
             err = rmt_tx_wait_all_done(s_tx, wait_ms);
+            if (err == ESP_OK) {
+                portENTER_CRITICAL(&s_mux);
+                ++s_diag.frames_completed;
+                portEXIT_CRITICAL(&s_mux);
+            }
         }
     }
 
     portENTER_CRITICAL(&s_mux);
     s_running = false;
+    ++s_diag.tx_errors;
+    s_diag.last_error = err;
     portEXIT_CRITICAL(&s_mux);
     esp_err_t stop_err = rmt_disable(s_tx);
     ESP_LOGE(TAG, "PPM stopped: %s; disable: %s",
@@ -220,6 +267,7 @@ esp_err_t ppm_init(const ppm_config_t *cfg)
 
     s_last_update = esp_timer_get_time() / 1000;
     portENTER_CRITICAL(&s_mux);
+    s_diag = (ppm_diagnostics_t){0};
     s_started = true;
     s_running = true;
     portEXIT_CRITICAL(&s_mux);
@@ -247,6 +295,7 @@ void ppm_set_channel(uint8_t ch, uint16_t us)
     int64_t now = esp_timer_get_time() / 1000;
     portENTER_CRITICAL(&s_mux);
     if (s_running && ch >= 1 && ch <= s_n) {
+        clear_expired_channels(now);
         s_ch[ch - 1] = ppm_clamp_us(us);
         s_last_update = now;
     }
@@ -261,6 +310,7 @@ void ppm_set_all(const uint16_t *us, uint8_t n)
     int64_t now = esp_timer_get_time() / 1000;
     portENTER_CRITICAL(&s_mux);
     if (s_running) {
+        clear_expired_channels(now);
         if (n > s_n) {
             n = s_n;
         }

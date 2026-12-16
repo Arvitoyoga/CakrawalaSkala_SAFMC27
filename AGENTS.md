@@ -21,7 +21,7 @@ Ketiga proyek lama di direktori induk memakai target `esp32c3`. Untuk uji sement
 
 | Node dan sumber | Fungsi | GPIO pada PCB lama |
 |---|---|---|
-| Control · `../SAFMC27_MainControl/main/main.c` | Pedal kiri / kanan (aktif LOW), PPM keluar | 21 / 20, PPM 2. Konsol lama memakai USB Serial/JTAG. |
+| Control · `../SAFMC27_MainControl/main/main.c` | Pedal kiri / kanan (aktif LOW), PPM keluar | 20 / 21, PPM 2. Konsol lama memakai USB Serial/JTAG. |
 | Control · sumber yang sama | OLED SDA / SCL, buzzer (aktif HIGH) | 0 / 1, buzzer 8 |
 | PRS · `../SAFMC27_PRS_BeanBag/main/main.c` | Enable motor bersama, servo dock Pantry | Enable 1, servo 20 |
 | PRS · sumber yang sama | Limit switch dock / tombol manual | 21 / 9 (terpisah pada PCB lama) |
@@ -102,7 +102,7 @@ nilai channel (rentang 1000–2000 µs) dalam bentuk **PPM** ke RC TX **RadioMas
 
 - Input: pedal switch kiri dan kanan.
 - Output: sinyal PPM ke TX; OLED untuk monitoring data; buzzer sebagai indikator bahwa cmd dari pedal sudah diterima.
-- Channel yang dikeluarkan Control lewat PPM hanya **ch8 dan ch10–ch14**. Ch1–ch7 dan ch9 berasal langsung dari RC TX (stick dan saklar fisik) **[FIX]**.
+- Channel yang dikeluarkan Control lewat PPM hanya **ch7 dan ch10–ch14**. Ch1–ch6, ch8, dan ch9 berasal langsung dari RC TX (stick dan saklar fisik) **[FIX]**.
 - Isi tampilan OLED, pola bunyi buzzer per cmd, tipe/driver OLED, MCU, dan polaritas pedal: **[SAAT KODING]**.
 - Library yang dipakai: `pedal_reader`, `ppm_out` (bagian 8).
 
@@ -122,8 +122,8 @@ Alat bantu menaikkan payload ke drone.
 - Konsekuensi geometri (turunan dari angka di atas, bukan pernyataan booklet): karena warna selang-seling, jalur sewarna berjarak 60°
   = sama dengan jarak antar slot drone. Berpindah antara set hijau ↔ merah berarti memutar dock sebesar satu pitch jalur (30°).
   Sudut putar servo dikalibrasi **manual**: simpan sebagai konstanta bernama (mis. `DOCK_ANGLE_RED`, `DOCK_ANGLE_GREEN`) **[SAAT KODING]**; jangan menebak sudutnya.
-- Jalur nomor 1 berada di **depan** dan berwarna **merah** **[FIX]**. Dengan penomoran searah jarum jam dan warna selang-seling, jalur ganjil (1, 3, …, 11) **merah**
-  dan jalur genap (2, 4, …, 12) **hijau** (turunan dari penomoran). Saat dock memilih satu set, keenam slot drone mengarah ke 6 jalur merah semua atau 6 jalur hijau semua.
+- Jalur nomor 1 berada di **depan** dan berwarna **merah** **[FIX]**. Dengan penomoran searah jarum jam dan warna selang-seling, jalur ganjil (1, 3, …, 11) **hijau**
+  dan jalur genap (2, 4, …, 12) **merah** (turunan dari penomoran). Saat dock memilih satu set, keenam slot drone mengarah ke 6 jalur hijau semua atau 6 jalur merah semua.
 - Landing dock punya **limit switch** yang menandakan drone sedang mendarat di dock tersebut.
 
 ### 3.3 PRS Oven (node 3)  **[FIX]**
@@ -163,8 +163,8 @@ Oven dan Ice Maker hanya memakai 6 dari 12 output motor dan tidak memakai servo.
 - **Tidak** memiliki RX ELRS sendiri untuk ESP32. Data channel diambil dari FC lewat **MSP** (semua channel + altitude).
   Status arming berasal dari saklar arm di RC (ch5) yang dibaca ESP32 lewat MSP. Firmware FC: **INAV**, kemungkinan diganti **Betaflight** **[FIX]**.
 - Aktuator: **6 servo** dan **1 laser** yang dikontrol **GPIO**.
-- Ada **3 drone** total (identik). Mekanisme drone hanya aktif jika nilai **ch7** cocok dengan ID drone tersebut **[FIX]**:
-  1000 = drone 1, 1500 = drone 2, 2000 = drone 3.
+- Ada **3 drone** total (identik). Mekanisme drone hanya aktif jika nilai **ch8** cocok dengan ID drone tersebut **[FIX]**:
+  2000 = drone 1, 1500 = drone 2, 1000 = drone 3.
 - Board: ESP32 DevKit V1. **LoRa dan hall effect sensor sudah dihapus** **[FIX]**; tidak ada input sensor slot.
 - Fase berdasarkan status arming: **armed = di udara** (fase drop), **disarm = di dock** (fase pick) **[FIX]**.
 - **Drone tidak mengetahui slot mana yang terisi** (untuk sementara) **[FIX]**. Drop dilakukan **sekuensial**: slot 1 → slot 2 → … → slot 6, lalu **kembali ke slot 1 (loop)**.
@@ -194,9 +194,9 @@ Oven dan Ice Maker hanya memakai 6 dari 12 output motor dan tidak memakai servo.
 
 Catatan integrasi yang harus diverifikasi saat pengujian (jangan diasumsikan benar):
 
-- **Resolusi channel ELRS** untuk channel AUX bergantung pada *Switch Mode* pada TX. Ch10–ch12 memakai 3 level (1000/1500/2000), ch8 dan ch14 memakai 2 level,
+- **Resolusi channel ELRS** untuk channel AUX bergantung pada *Switch Mode* pada TX. Ch8 dan ch10–ch12 memakai 3 level (1000/1500/2000), ch7 dan ch14 memakai 2 level,
   dan ch13 butuh **6 level**. Link ELRS membawa 14 channel; pastikan Switch Mode yang dipilih membawa semuanya dan setiap nilai benar-benar sampai
-  ke penerima dengan nilai yang bisa dibedakan. Trainer PPM hanya membawa channel milik Control (ch1–ch7 dan ch9 langsung dari RC).
+  ke penerima dengan nilai yang bisa dibedakan. Trainer PPM hanya membawa channel milik Control (ch1–ch6, ch8, dan ch9 langsung dari RC).
 - **Race antar channel:** channel AUX tidak selalu tiba bersamaan dalam satu paket. Karena ch12 (cmd 7/8) dan ch13 (jumlah) saling terkait,
   **[FIX]** Control menetapkan ch13 lebih dulu, menahannya stabil, baru mengubah ch12; penerima me-*latch* ch13 beberapa saat setelah tepi ch12.
 - **Beberapa RX pada satu TX:** semua RX (3 PRS + RX drone) harus di-bind ke TX yang sama. Matikan telemetri agar RX tidak saling bertabrakan. Verifikasi di lapangan.
@@ -212,8 +212,8 @@ Semua nilai dalam µs, rentang 1000–2000.
 | 1–4 | Stick control | RC TX | Analog |
 | 5 | Arm | RC TX (saklar) | — |
 | 6 | Flight mode | RC TX | — |
-| 7 | Switch drone | RC TX | 1000 / 1500 / 2000 → drone 1 / 2 / 3 |
-| 8 | Switch cam | Control (cmd 5) | 1000 / 1500 |
+| 7 | Switch cam | Control (cmd 5; TR1) | 1000 / 1500 |
+| 8 | Switch drone | RC TX (SC) | 2000 / 1500 / 1000 → drone 1 / 2 / 3 |
 | 9 | Failsafe | RC TX | — |
 | 10 | Cmd 1 dan 2 | Control | default 1500; cmd 1 = 1000; cmd 2 = 2000 |
 | 11 | Cmd 3 dan 4 | Control | default 1500; cmd 3 = 1000; cmd 4 = 2000 |
@@ -221,8 +221,18 @@ Semua nilai dalam µs, rentang 1000–2000.
 | 13 | Jumlah untuk cmd 7 dan 8 | Control | rentang 1000–2000 **dibagi 6** untuk jumlah 1–6 |
 | 14 | Cmd 6 (reset PRS dan drone) | Control | default **1000**; pulsa reset = **1500** |
 
-Ch1–ch7 dan ch9 berasal dari RC TX; ch8 dan ch10–ch14 dikeluarkan Control lewat PPM **[FIX]**.
-Nilai awal ch8 saat Control menyala: 1000 **[USULAN]**.
+Ch1–ch6, ch8, dan ch9 berasal dari RC TX; ch7 dan ch10–ch14 dikeluarkan Control lewat PPM **[FIX]**.
+Nilai awal ch7 saat Control menyala: 1000 **[USULAN]**.
+
+### 5.1 Mapping trainer TX15 — revisi V1.3
+
+- Urutan enam channel logis PPM tetap sama: TR1 → ch7, TR2 → ch10, TR3 → ch11, TR4 → ch12, TR5 → ch13, TR6 → ch14.
+- Ch7 menggunakan TR1 untuk toggle kamera; ch8 menggunakan SC untuk pemilihan drone. Hapus mix lama yang bertentangan.
+- **[USULAN]** Pertahankan posisi fisik SC yang sebelumnya memilih drone 1 (-100%) dengan weight -100%, offset 0, multiplex Replace pada ch8. Dengan demikian posisi SC -100% menghasilkan ch8 = 2000; posisi tengah menghasilkan 1500; posisi +100% menghasilkan 1000. Verifikasi di Channel Monitor dan penerima sebelum mengaktifkan aktuator.
+- Ch9 tetap menggunakan SD. Revisi ini tidak mengubah fungsi channel lain, jumlah channel PPM, atau timing command.
+- **[FIX]** Pemilihan drone oleh ch8 adalah seleksi mekanisme di firmware, bukan binding RF atau jaminan bahwa hanya satu FC dapat di-arm. Verifikasi interlock arming FC secara terpisah; ch7 tidak digunakan sebagai ID drone.
+- **Catatan revisi:** ch8 = 2000 untuk drone 1 sesuai keputusan terbaru; nilai 1500 untuk drone 2 dan 1000 untuk drone 3 mengikuti asumsi urutan terbalik V1.3 dan perlu dikonfirmasi tim.
+
 
 **Pengkodean ch13 [FIX]:** nilai `1000 + (n − 1) × 200` → n=1…6 menjadi 1000, 1200, 1400, 1600, 1800, 2000.
 Dekode: `n = round((v − 1000) / 200) + 1`, dibatasi 1..6 (toleransi ±100 µs). Nilai idle 1500 tidak termasuk level valid, sehingga aman dipakai sebagai "tidak ada jumlah".
@@ -243,7 +253,7 @@ Dekode: `n = round((v − 1000) / 200) + 1`, dibatasi 1..6 (toleransi ±100 µs)
 | 2 | Kanan 1× | pick 1 beanbag merah / pick 1 foam cube / drop 1 beanbag merah / drop 1 foam cube | ch10 = 2000 |
 | 3 | Kiri 2× | pick 6 beanbag hijau / pick 6 foam ball | ch11 = 1000 |
 | 4 | Kanan 2× | pick 6 beanbag merah / pick 6 foam cube | ch11 = 2000 |
-| 5 | Klik keduanya 1× | switch cam | ch8 (1000 / 1500) |
+| 5 | Klik keduanya 1× | switch cam | ch7 (1000 / 1500) |
 | 6 | Klik keduanya 2× | reset PRS dan drone | **ch14** = 1500 (default 1000) |
 | 7 | Tahan kiri + klik kanan 1×–6× | pick beanbag hijau / foam ball sejumlah klik kanan | ch12 = 1000, ch13 = jumlah |
 | 8 | Tahan kanan + klik kiri 1×–6× | pick beanbag merah / foam cube sejumlah klik kiri | ch12 = 2000, ch13 = jumlah |
@@ -251,7 +261,7 @@ Dekode: `n = round((v − 1000) / 200) + 1`, dibatasi 1..6 (toleransi ±100 µs)
 Pengelompokan: **kiri = hijau + foam ball**, **kanan = merah + foam cube**.
 
 Catatan:
-- Cmd 5: ch8 hanya punya dua nilai (1000, 1500). Apakah tiap cmd 5 menggeser (toggle) nilainya: **[USULAN]** ya, toggle.
+- Cmd 5: ch7 hanya punya dua nilai (1000, 1500). Apakah tiap cmd 5 menggeser (toggle) nilainya: **[USULAN]** ya, toggle.
 - Hold harus dibedakan dari tap biasa. Cmd 7/8 dikenali dari satu pedal yang **ditahan** sambil pedal lain diklik 1–6 kali.
 - Cmd 1 dan 2 juga mencakup **drop beanbag** (hijau di ice maker, merah di oven) selain drop foam ball/cube **[FIX]**.
   *Drop all* dari CMD List lama tidak ada di daftar saat ini.
@@ -264,7 +274,7 @@ Catatan:
 Semua PRS dan drone menerima cmd yang **sama**. Syarat eksekusi ditentukan kondisi lokal:
 
 - **PRS:** limit switch landing dock-nya **tertekan** (drone sedang mendarat di dock itu).
-- **Drone:** nilai ch7 cocok dengan ID drone-nya; fase ditentukan status arming dari MSP: **armed** = di udara (drop), **disarm** = di dock (servo menyesuaikan jalur).
+- **Drone:** nilai ch8 cocok dengan ID drone-nya; fase ditentukan status arming dari MSP: **armed** = di udara (drop), **disarm** = di dock (servo menyesuaikan jalur).
 
 | Cmd | PRS Pantry (dock terisi) | PRS Ice Maker (dock terisi) | PRS Oven (dock terisi) | Drone armed (udara) | Drone disarm (dock) |
 |---|---|---|---|---|---|
@@ -274,7 +284,7 @@ Semua PRS dan drone menerima cmd yang **sama**. Syarat eksekusi ditentukan kondi
 | 4 Kanan 2× | set merah, kirim 6 beanbag merah | abaikan | kirim 6 foam cube | abaikan | servo ke OPEN |
 | 7 Tahan kiri + n klik | set hijau, kirim n beanbag hijau | kirim n foam ball | abaikan | lewati n slot | servo ke OPEN |
 | 8 Tahan kanan + n klik | set merah, kirim n beanbag merah | abaikan | kirim n foam cube | lewati n slot | servo ke OPEN |
-| 5 Switch cam | ch8 dikonsumsi di luar firmware ini | idem | idem | idem | idem |
+| 5 Switch cam | ch7 dikonsumsi di luar firmware ini | idem | idem | idem | idem |
 | 6 Reset (ch14) | reset semua variabel runtime | idem | idem | reset semua variabel (penunjuk drop → slot 1) | idem |
 
 Aturan tambahan:
@@ -282,7 +292,7 @@ Aturan tambahan:
 - Karena komunikasi satu arah, **PRS tidak tahu status arming** dan **drone tidak tahu status limit switch PRS**. Jangan menulis kode yang mengasumsikan sebaliknya.
 - Cmd 1 dan 2 saat armed menjalankan aksi yang sama di drone (jatuhkan slot berikutnya). Pembeda kiri/kanan hanya bermakna bagi PRS dan servo drone saat disarm **[FIX]**.
 - **Cmd 6 (reset) [FIX]:** mengembalikan **semua variabel runtime** ke kondisi awal (penunjuk drop drone ke slot 1, pelacakan jalur dan slot PRS, motor berhenti, dan seterusnya),
-  **kecuali** pilihan drone aktif (ch7, saklar fisik di RC). Dieksekusi tanpa menunggu limit switch/arming **[USULAN]**. Ch8 (cam) tidak ikut di-reset **[FIX]**.
+  **kecuali** pilihan drone aktif (ch8, saklar fisik SC di RC). Dieksekusi tanpa menunggu limit switch/arming **[USULAN]**. Ch7 (cam) tidak ikut di-reset **[FIX]**.
   Reset **hanya** lewat cmd 6 dari Control dan berlaku untuk semua PRS dan drone; tidak ada reset lokal di PRS **[FIX]**.
   Opsi reset per PRS mungkin ditambahkan nanti: **jangan diimplementasi sekarang**.
 - Jika tidak ada frame ELRS valid lebih lama dari batas tertentu, PRS mematikan semua motor. Batas waktu (`LINK_TIMEOUT_MS`) dan timeout motor: **[SAAT KODING]**.
@@ -339,11 +349,11 @@ void      ppm_set_channel(uint8_t ch, uint16_t us);   // di-clamp ke 1000..2000
 void      ppm_set_all(const uint16_t *us, uint8_t n);
 ```
 - **[USULAN]** pembangkitan memakai peripheral hardware (mis. RMT) supaya bebas jitter dari task lain.
-- Control hanya mengeluarkan channel miliknya: **ch8, ch10, ch11, ch12, ch13, ch14** (6 channel logis). Ch1–ch7 dan ch9 langsung dari RC,
+- Control hanya mengeluarkan channel miliknya: **ch7, ch10, ch11, ch12, ch13, ch14** (6 channel logis). Ch1–ch6, ch8, dan ch9 langsung dari RC,
   jadi trainer **tidak perlu membawa 14 channel** **[FIX]**.
 - Urutan channel di frame PPM dan pemetaannya ke channel output TX dibuat di mixer radio; jumlah channel PPM, periode frame, dan polaritas
   mengikuti setting trainer TX15 Max: **[SAAT KODING]**.
-- Nilai awal: ch8 = 1000 **[USULAN]**, ch10–ch13 = 1500, ch14 = 1000. `ppm_init` menerima nilai awal per channel.
+- Nilai awal: ch7 = 1000 **[USULAN]**, ch10–ch13 = 1500, ch14 = 1000. `ppm_init` menerima nilai awal per channel.
 
 ### 8.3 `elrs_rx` — baca RX ELRS  **[FIX]**
 Tujuan: bisa **langsung** meminta channel yang diinginkan.

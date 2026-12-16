@@ -19,15 +19,17 @@
       "inheritDefault": "hidden"
     }
   },
-  "clangd.path": "/home/arvito/.espressif/tools/esp-clang/esp-20.1.1_20250829/esp-clang/bin/clangd",
+  "clangd.path": "/home/areal/.espressif/tools/esp-clangd/esp-21.1.3_20260408/esp-clangd/bin/clangd",
   "clangd.arguments": [
     "--background-index",
     "--query-driver=**",
-    "--compile-commands-dir=/home/arvito/Documents/Codes/CakrawalaSkala_SAFMC27/build"
+    "--compile-commands-dir=/home/areal/Caksa/safmc-2027/CakrawalaSkala_SAFMC27/build"
   ],
   "idf.currentSetup": "/home/areal/.espressif/v6.1/esp-idf",
   "idf.openOcdConfigs": [
     "board/esp32c3-builtin.cfg"
   ],
-  "idf.customExtraVars": {}
+  "idf.customExtraVars": {
+    "OPENOCD_USB_ADAPTER_LOCATION": "1-4"
+  }
 }

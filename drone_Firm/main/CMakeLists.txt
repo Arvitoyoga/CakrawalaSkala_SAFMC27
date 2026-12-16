@@ -1,5 +1,5 @@
 idf_component_register(
     SRCS "main.c"
     INCLUDE_DIRS "."
-    REQUIRES elrs_rx msp_reader ppm_out pedal_reader
+    REQUIRES msp_reader esp_timer esp_driver_gpio esp_driver_ledc
 )
