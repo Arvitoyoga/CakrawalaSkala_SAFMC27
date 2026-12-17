@@ -16,7 +16,7 @@
 
 #define PANTRY_RX_WIRING_CONFIRMED   true
 #define PANTRY_ACTUATORS_ENABLED     true
-#define PANTRY_RED_ODD               false
+#define PANTRY_RED_ODD               false /* Physical mapping: odd GREEN, even RED. */
 #define PIN_ELRS_RX                  5
 #define ELRS_UART_NUM                UART_NUM_1
 #define PIN_SR_LATCH                 0
@@ -41,8 +41,7 @@
 #define SERVO_PWM_HZ                 50
 #define SERVO_PWM_BITS               13
 #define DOCK_SETTLE_MS               100
-#define MOTOR_BACKUP_MS              100
-#define MOTOR_PULL_MS                4669 + MOTOR_BACKUP_MS
+#define MOTOR_PULL_MS                4669
 #define MOTOR_BACKUP_MARGIN_MS       500
 #define PICK_CLOSE_MARGIN_MS         1000
 #define PICK_CLOSE_SETTLE_MS         250
@@ -406,7 +405,8 @@ static void accept_pick(pantry_state_t *s, command_t cmd, int64_t now)
     }
     if (s->phase != PICK_IDLE || s->recovery_required || s->maintenance) {
         ++s->rejected;
-        ESP_LOGW(TAG, "CMD%u rejected: busy or recovery required", (unsigned)cmd.cmd);
+        ESP_LOGW(TAG, "CMD%u rejected: %s", (unsigned)cmd.cmd,
+                 s->recovery_required ? "inspect/reload carriers, then CMD6 before RF pick" : "busy or maintenance");
         return;
     }
     bool red = cmd.cmd == 2 || cmd.cmd == 4 || cmd.cmd == 8;
@@ -608,13 +608,14 @@ static void print_status(const pantry_state_t *s)
         }
     }
     int64_t left = s->phase == PICK_RUNNING || s->phase == PICK_MANUAL || s->phase == PICK_BUTTON_TEST ? motor_deadline_us / 1000 - now_ms() : s->phase == PICK_IDLE ? 0 : (s->phase == PICK_WAIT_CLOSE ? s->cycle_due_ms : s->due_ms) - now_ms();
-    ESP_LOGI(TAG, "STATUS phase=%u dock_raw=%u dock_pose=%s maint=%u recovery=%u stock R=%u G=%u lanes=0x%03X timer=%lldms PICK_RX=%lu OK=%lu REJECT=%lu DONE=%lu ABORT=%lu BACKUP=%lu MANUAL=%lu",
+    ESP_LOGI(TAG, "STATUS phase=%u dock_raw=%u dock_pose=%s maint=%u recovery=%u stock R=%u G=%u lanes=0x%03X timer=%lldms PICK_RX=%lu OK=%lu REJECT=%lu DONE=%lu ABORT=%lu BACKUP=%lu MANUAL=%lu BTN9=%u SR_PLAN=0x%04X",
              (unsigned)s->phase, (unsigned)dock_raw(), s->dock_pose_known ? (s->dock_red ? "RED" : "GREEN") : "UNKNOWN", (unsigned)s->maintenance,
              (unsigned)s->recovery_required, red, green, (unsigned)s->lane_mask,
              (long long)(left > 0 ? left : 0), (unsigned long)s->received,
              (unsigned long)s->accepted, (unsigned long)s->rejected,
              (unsigned long)s->completed, (unsigned long)s->aborted,
-             (unsigned long)s->timeouts, (unsigned long)s->manual_runs);
+             (unsigned long)s->timeouts, (unsigned long)s->manual_runs,
+             (unsigned)(gpio_get_level(PIN_MANUAL_BUTTON) == 0), (unsigned)s->sr_mask);
 }
 
 static void local_stop(pantry_state_t *s, const char *reason)
@@ -648,12 +649,25 @@ static void manual_start(pantry_state_t *s, bool ground)
     ESP_LOGI(TAG, "MANUAL12 ON %u ms; [%s]", MOTOR_PULL_MS, PANTRY_ACTUATORS_ENABLED ? "BENCH" : "DRY RUN");
 }
 
+static void finish_button_test(pantry_state_t *s, const char *reason)
+{
+    motor_off();
+    s->phase = PICK_IDLE;
+    s->lane_mask = s->sr_mask = 0;
+    ESP_LOGI(TAG, "GPIO9: 12 motors OFF (%s); release/repress for next manual test", reason);
+}
+
 static void service_manual(pantry_state_t *s)
 {
     if (s->phase != PICK_MANUAL && s->phase != PICK_BUTTON_TEST) return;
     bool backup;
     if (motor_finished(&backup)) {
         if (backup) ++s->timeouts;
+        if (s->phase == PICK_BUTTON_TEST) {
+            if (backup) local_stop(s, "GPIO9 backup timeout");
+            else finish_button_test(s, "time limit");
+            return;
+        }
         motor_off();
         s->phase = PICK_IDLE;
         s->lane_mask = s->sr_mask = 0;
@@ -661,9 +675,6 @@ static void service_manual(pantry_state_t *s)
     }
 }
 
-/* Hold GPIO9 to test all 12 unloaded motors, online or offline. Release to stop.
- * No dock or maintenance prerequisite. With RF, RUN and disarm are required.
- * Any link transition stops the test; a new deliberate press is required. */
 static void service_button(pantry_state_t *s, bool fresh, bool ground, int64_t now)
 {
     static bool initialized, last, press_armed, last_fresh;
@@ -681,9 +692,12 @@ static void service_button(pantry_state_t *s, bool fresh, bool ground, int64_t n
     if (link_changed) press_armed = false;
 
     if (s->phase == PICK_BUTTON_TEST) {
-        if (!raw || link_changed || (fresh && !ground)) {
+        if (link_changed || (fresh && !ground)) {
             press_armed = false;
-            local_stop(s, !raw ? "GPIO9 released" : link_changed ? "RF link changed" : "CH5/CH9 STOP");
+            local_stop(s, link_changed ? "RF link changed" : "CH5/CH9 STOP");
+        } else if (!raw) {
+            press_armed = false;
+            finish_button_test(s, "released");
         } else service_manual(s);
     } else if (raw && s->phase != PICK_IDLE) {
         press_armed = false;
@@ -861,5 +875,5 @@ void app_main(void)
         ESP_LOGE(TAG, "Task creation failed");
         return;
     }
-    ESP_LOGI(TAG, "Pantry V1.3 GPIO9 ONLINE/OFFLINE RESET GREEN ODD GREEN MOTOR DIAG OLD PCB SHIFT REGISTER; %s", PANTRY_ACTUATORS_ENABLED ? "BENCH ACTUATORS" : "DRY RUN");
+    ESP_LOGI(TAG, "Pantry V1.3 GPIO9 HOLD FIX ONLINE/OFFLINE RESET GREEN ODD GREEN MOTOR DIAG OLD PCB SHIFT REGISTER; %s", PANTRY_ACTUATORS_ENABLED ? "BENCH ACTUATORS" : "DRY RUN");
 }
