@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
@@ -28,7 +29,7 @@
 #define CH13_IDLE_TOL_US            49
 #define BATCH_LATCH_MS              60
 #define SLOT_COUNT                  6
-#define SERVO_STARTUP_GAP_MS         250
+#define SERVO_STARTUP_GAP_MS        250
 #define LASER_ENABLED               false
 #define PIN_LASER                   (-1)
 #define LASER_ACTIVE_LEVEL          1
@@ -131,13 +132,16 @@ static command_t poll_command(edge_state_t *s, const uint16_t *ch,
             continue;
         }
         if (!s->armed[i]) continue;
-        s->armed[i] = false;
         if (i == 3) {
-            reset = near_us(v, 1500, CH_TOL_US);
+            if (near_us(v, 1500, CH_TOL_US)) {
+                s->armed[i] = false;
+                reset = true;
+            }
         } else {
             uint8_t c = near_us(v, 1000, CH_TOL_US) ? low[i] :
                         near_us(v, 2000, CH_TOL_US) ? high[i] : 0;
             if (c) {
+                s->armed[i] = false;
                 ++edges;
                 new_cmd = c;
             }
@@ -186,6 +190,8 @@ typedef struct {
     drone_phase_t phase;
     uint8_t next_slot;
     uint8_t dropping_slot;
+    uint8_t pick_mask;
+    bool slot_occupied[SLOT_COUNT];
     int64_t due_ms;
     bool fault;
     bool outputs_active;
@@ -242,6 +248,7 @@ static void emergency_stop(drone_state_t *s, const char *reason)
     if (s->phase != DRONE_IDLE && s->phase != DRONE_STARTUP) ++s->aborted;
     s->phase = DRONE_IDLE;
     s->due_ms = 0;
+    s->pick_mask = 0;
     s->startup_next = 0;
     s->outputs_active = false;
     if (!pwm_off()) {
@@ -252,20 +259,35 @@ static void emergency_stop(drone_state_t *s, const char *reason)
     }
 }
 
-static bool servo_all(drone_state_t *s, servo_pose_t pose)
+static bool servo_mask(drone_state_t *s, uint8_t mask, servo_pose_t pose)
 {
     for (unsigned i = 0; i < SLOT_COUNT; ++i) {
+        if ((mask & (1U << i)) == 0) continue;
         esp_err_t err = servo_write(i, pose);
         if (err != ESP_OK) {
             s->fault = true;
             pwm_off();
             s->outputs_active = false;
-            ESP_LOGE(TAG, "Servo %u failed: %s", i + 1, esp_err_to_name(err));
+            ESP_LOGE(TAG, "Servo %u failed: %s", i + 1U, esp_err_to_name(err));
             return false;
         }
     }
     s->outputs_active = true;
     return true;
+}
+
+static uint8_t plan_pick_mask(const drone_state_t *s, uint8_t count)
+{
+    uint8_t mask = 0;
+    uint8_t planned = 0;
+    for (uint8_t step = 0; step < SLOT_COUNT && planned < count; ++step) {
+        uint8_t slot = (uint8_t)((s->next_slot + step) % SLOT_COUNT);
+        if (!s->slot_occupied[slot]) {
+            mask |= (uint8_t)(1U << slot);
+            ++planned;
+        }
+    }
+    return mask;
 }
 
 static void safe_close(drone_state_t *s, const char *reason)
@@ -274,10 +296,12 @@ static void safe_close(drone_state_t *s, const char *reason)
     bool busy = s->phase != DRONE_IDLE;
     if (busy) ++s->aborted;
     s->phase = DRONE_IDLE;
+    s->pick_mask = 0;
     s->startup_next = 0;
     if (!s->fault) {
         for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-            if (pose_known[i] && servo_write(i, SERVO_CLOSE) != ESP_OK) {
+            if (pose_known[i] && poses[i] != SERVO_CLOSE &&
+                servo_write(i, SERVO_CLOSE) != ESP_OK) {
                 s->fault = true;
                 pwm_off();
                 s->outputs_active = false;
@@ -346,8 +370,9 @@ static void reset_drone(drone_state_t *s)
 {
     safe_close(s, "CMD6");
     s->next_slot = 0;
+    memset(s->slot_occupied, 0, sizeof(s->slot_occupied));
     ++s->resets;
-    ESP_LOGI(TAG, "CMD6 RESET: next_slot=1; hardware faults require reboot");
+    ESP_LOGI(TAG, "CMD6 RESET: next_slot=1, occupied cleared; hardware faults require reboot");
 }
 
 static void accept_command(drone_state_t *s, command_t cmd, bool armed, int64_t now)
@@ -364,13 +389,19 @@ static void accept_command(drone_state_t *s, command_t cmd, bool armed, int64_t 
         return;
     }
     if (!armed) {
-        ESP_LOGW(TAG, "PICK requires empty carrier; no occupancy sensor or arrival ACK");
-        if (!servo_all(s, SERVO_OPEN)) { ++s->rejected; return; }
+        uint8_t mask = plan_pick_mask(s, cmd.count);
+        if (mask == 0) {
+            ++s->rejected;
+            ESP_LOGW(TAG, "CMD%u rejected: all 6 slots already occupied", (unsigned)cmd.cmd);
+            return;
+        }
+        if (!servo_mask(s, mask, SERVO_OPEN)) { ++s->rejected; return; }
         ++s->accepted;
+        s->pick_mask = mask;
         s->phase = DRONE_PICK_WAIT;
         s->due_ms = now + PICK_CLOSE_WAIT_MS;
-        ESP_LOGI(TAG, "CMD%u PICK: all servo OPEN; requested=%u; close in %u ms [%s]",
-                 (unsigned)cmd.cmd, (unsigned)cmd.count, PICK_CLOSE_WAIT_MS,
+        ESP_LOGI(TAG, "CMD%u PICK: open mask=0x%02X (requested=%u); close in %u ms [%s]",
+                 (unsigned)cmd.cmd, (unsigned)mask, (unsigned)cmd.count, PICK_CLOSE_WAIT_MS,
                  DRONE_ACTUATORS_ENABLED ? "BENCH" : "DRY RUN");
         return;
     }
@@ -399,6 +430,7 @@ static void accept_command(drone_state_t *s, command_t cmd, bool armed, int64_t 
         return;
     }
     ++s->accepted;
+    s->slot_occupied[slot] = false;
     s->dropping_slot = (uint8_t)slot;
     s->next_slot = (uint8_t)((slot + 1U) % SLOT_COUNT);
     s->phase = DRONE_DROP_WAIT;
@@ -412,13 +444,19 @@ static void step_servo(drone_state_t *s, int64_t now)
 {
     if (s->phase == DRONE_IDLE || s->phase == DRONE_STARTUP || now < s->due_ms) return;
     if (s->phase == DRONE_PICK_WAIT) {
-        if (!servo_all(s, SERVO_CLOSE)) {
+        uint8_t mask = s->pick_mask;
+        if (!servo_mask(s, mask, SERVO_CLOSE)) {
+            s->pick_mask = 0;
             s->phase = DRONE_IDLE;
             return;
         }
+        for (unsigned i = 0; i < SLOT_COUNT; ++i) {
+            if (mask & (1U << i)) s->slot_occupied[i] = true;
+        }
+        s->pick_mask = 0;
         s->phase = DRONE_PICK_SETTLE;
         s->due_ms = now + PICK_CLOSE_SETTLE_MS;
-        ESP_LOGI(TAG, "PICK CLOSE TIMER: no arrival confirmation");
+        ESP_LOGI(TAG, "PICK CLOSE mask=0x%02X: no arrival confirmation", (unsigned)mask);
     } else if (s->phase == DRONE_PICK_SETTLE) {
         s->phase = DRONE_IDLE;
         ++s->completed;
@@ -509,8 +547,10 @@ static const char *phase_label(drone_phase_t phase)
 static void print_status(const drone_state_t *s, int64_t now)
 {
     int64_t left = s->phase != DRONE_IDLE && s->due_ms > now ? s->due_ms - now : 0;
-    ESP_LOGI(TAG, "SERVO CMD [%s %s %s %s %s %s] phase=%s timer=%lldms next=%u fault=%u RX=%lu OK=%lu REJECT=%lu DONE=%lu ABORT=%lu SKIP=%lu RESET=%lu",
+    ESP_LOGI(TAG, "SERVO CMD [%s %s %s %s %s %s] occ=[%u%u%u%u%u%u] phase=%s timer=%lldms next=%u fault=%u RX=%lu OK=%lu REJECT=%lu DONE=%lu ABORT=%lu SKIP=%lu RESET=%lu",
              pose_label(0), pose_label(1), pose_label(2), pose_label(3), pose_label(4), pose_label(5),
+             (unsigned)s->slot_occupied[0], (unsigned)s->slot_occupied[1], (unsigned)s->slot_occupied[2],
+             (unsigned)s->slot_occupied[3], (unsigned)s->slot_occupied[4], (unsigned)s->slot_occupied[5],
              phase_label(s->phase), (long long)left, (unsigned)s->next_slot + 1U, (unsigned)s->fault,
              (unsigned long)s->received, (unsigned long)s->accepted, (unsigned long)s->rejected,
              (unsigned long)s->completed, (unsigned long)s->aborted, (unsigned long)s->skipped, (unsigned long)s->resets);
@@ -624,6 +664,6 @@ void app_main(void)
         ESP_LOGE(TAG, "Task creation failed");
         return;
     }
-    ESP_LOGI(TAG, "Drone V1.3 CH9 PWM OFF ID=%u OLD ESP32-C3; %s; laser=%s",
+    ESP_LOGI(TAG, "Drone V1.4 SEQUENTIAL-OPEN ID=%u OLD ESP32-C3; %s; laser=%s",
              DRONE_UNIT_ID, DRONE_ACTUATORS_ENABLED ? "BENCH ACTUATORS" : "DRY RUN", laser_ready ? "configured" : "disabled");
 }
