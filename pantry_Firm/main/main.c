@@ -42,7 +42,7 @@
 #define SERVO_PWM_BITS               13
 #define DOCK_SETTLE_MS               100
 #define MOTOR_BACKUP_MS              100
-#define MOTOR_PULL_MS                4669 + MOTOR_BACKUP_MS
+#define MOTOR_PULL_MS                (4669 + MOTOR_BACKUP_MS)
 #define MOTOR_BACKUP_MARGIN_MS       500
 #define PICK_CLOSE_MARGIN_MS         1000
 #define PICK_CLOSE_SETTLE_MS         250
@@ -60,6 +60,7 @@
 
 static const char *TAG = "prs_pantry";
 static const uint8_t motor_bit[12] = {14, 8, 5, 4, 7, 6, 1, 2, 0, 3, 9, 10};
+
 typedef struct {
     uint8_t cmd;
     uint8_t count;
@@ -122,13 +123,16 @@ static command_t poll_command(edge_state_t *s, const uint16_t *ch,
             continue;
         }
         if (!s->armed[i]) continue;
-        s->armed[i] = false;
         if (i == 3) {
-            reset = near_us(v, 1500, CH_TOL_US);
+            if (near_us(v, 1500, CH_TOL_US)) {
+                s->armed[i] = false;
+                reset = true;
+            }
         } else {
             uint8_t c = near_us(v, 1000, CH_TOL_US) ? low[i] :
                         near_us(v, 2000, CH_TOL_US) ? high[i] : 0;
             if (c) {
+                s->armed[i] = false;
                 ++edges;
                 new_cmd = c;
             }
@@ -170,7 +174,14 @@ static command_t poll_command(edge_state_t *s, const uint16_t *ch,
     return none;
 }
 
-typedef enum { PICK_IDLE, PICK_SETTLE, PICK_RUNNING, PICK_WAIT_CLOSE, PICK_MANUAL, PICK_BUTTON_TEST } pick_phase_t;
+typedef enum {
+    PICK_IDLE,
+    PICK_SETTLE,
+    PICK_RUNNING,
+    PICK_WAIT_CLOSE,
+    PICK_MANUAL,
+    PICK_BUTTON_TEST
+} pick_phase_t;
 
 typedef struct {
     pick_phase_t phase;
@@ -316,13 +327,13 @@ static bool motor_start_mode(uint16_t mask, pick_phase_t mode, bool button_link)
     }
     int64_t start = esp_timer_get_time();
     portENTER_CRITICAL(&motor_mux);
-    motor_deadline_us = start + MOTOR_PULL_MS * 1000LL;
-    motor_backup_us = motor_deadline_us + MOTOR_BACKUP_MARGIN_MS * 1000LL;
+    motor_deadline_us = start + (int64_t)MOTOR_PULL_MS * 1000LL;
+    motor_backup_us = motor_deadline_us + (int64_t)MOTOR_BACKUP_MARGIN_MS * 1000LL;
     motor_backup_stop = false;
     motor_armed = true;
     portEXIT_CRITICAL(&motor_mux);
-    esp_err_t err = esp_timer_start_once(backup_timer, (MOTOR_PULL_MS + MOTOR_BACKUP_MARGIN_MS) * 1000ULL);
-    if (err == ESP_OK) err = esp_timer_start_once(normal_timer, MOTOR_PULL_MS * 1000ULL);
+    esp_err_t err = esp_timer_start_once(backup_timer, (uint64_t)(MOTOR_PULL_MS + MOTOR_BACKUP_MARGIN_MS) * 1000ULL);
+    if (err == ESP_OK) err = esp_timer_start_once(normal_timer, (uint64_t)MOTOR_PULL_MS * 1000ULL);
     if (err != ESP_OK || !motor_start_allowed(mode, button_link)) {
         motor_off();
         return false;
@@ -377,12 +388,12 @@ static void reset_pantry(pantry_state_t *s)
 {
     abort_pick(s, "CMD6");
     *s = (pantry_state_t){0};
-    ESP_LOGI(TAG, "CMD6 RESET: motors OFF; lane_used cleared; refill manually before next pick");
+    ESP_LOGI(TAG, "CMD6 RESET: motors OFF; stock R=6 G=6 restored; refill manually before next pick");
 
     /* Explicit reset is distinct from automatic return: the dock may be occupied.
      * Keep STOP, link freshness, disarm and the physical motor-test button as interlocks. */
     if (!hw_ready || !ground_run() || gpio_get_level(PIN_MANUAL_BUTTON) == 0) {
-        ESP_LOGW(TAG, "CMD6: dock GREEN inhibited; require fresh RUN, disarm and released GPIO9");
+        ESP_LOGW(TAG, "CMD6: dock GREEN deferred; require fresh RUN, disarm and released GPIO9");
         return;
     }
     if (dock_servo(false) == ESP_OK) {
@@ -459,7 +470,8 @@ static void step_pick(pantry_state_t *s, int64_t now)
         for (unsigned lane = 0; lane < 12; ++lane) {
             if (s->lane_mask & (1U << lane)) {
                 s->used[lane] = true;
-                ESP_LOGI(TAG, "MOTOR lane=%u bit=%u ON timer=%u ms", lane + 1, (unsigned)motor_bit[lane], MOTOR_PULL_MS);
+                ESP_LOGI(TAG, "MOTOR lane=%u bit=%u ON timer=%u ms",
+                         lane + 1, (unsigned)motor_bit[lane], (unsigned)MOTOR_PULL_MS);
             }
         }
         s->phase = PICK_RUNNING;
@@ -476,6 +488,8 @@ static void step_pick(pantry_state_t *s, int64_t now)
             }
             s->phase = PICK_WAIT_CLOSE;
             ESP_LOGI(TAG, "MOTORS OFF: timer expired; payload arrival NOT confirmed");
+        } else if (PANTRY_ACTUATORS_ENABLED && hw_ready) {
+            (void)sr_write(s->sr_mask);
         }
     }
     if (s->phase == PICK_WAIT_CLOSE && now >= s->cycle_due_ms) {
@@ -607,7 +621,11 @@ static void print_status(const pantry_state_t *s)
             else ++green;
         }
     }
-    int64_t left = s->phase == PICK_RUNNING || s->phase == PICK_MANUAL || s->phase == PICK_BUTTON_TEST ? motor_deadline_us / 1000 - now_ms() : s->phase == PICK_IDLE ? 0 : (s->phase == PICK_WAIT_CLOSE ? s->cycle_due_ms : s->due_ms) - now_ms();
+    int64_t deadline;
+    portENTER_CRITICAL(&motor_mux);
+    deadline = motor_deadline_us;
+    portEXIT_CRITICAL(&motor_mux);
+    int64_t left = s->phase == PICK_RUNNING || s->phase == PICK_MANUAL || s->phase == PICK_BUTTON_TEST ? deadline / 1000 - now_ms() : s->phase == PICK_IDLE ? 0 : (s->phase == PICK_WAIT_CLOSE ? s->cycle_due_ms : s->due_ms) - now_ms();
     ESP_LOGI(TAG, "STATUS phase=%u dock_raw=%u dock_pose=%s maint=%u recovery=%u stock R=%u G=%u lanes=0x%03X timer=%lldms PICK_RX=%lu OK=%lu REJECT=%lu DONE=%lu ABORT=%lu BACKUP=%lu MANUAL=%lu",
              (unsigned)s->phase, (unsigned)dock_raw(), s->dock_pose_known ? (s->dock_red ? "RED" : "GREEN") : "UNKNOWN", (unsigned)s->maintenance,
              (unsigned)s->recovery_required, red, green, (unsigned)s->lane_mask,
@@ -645,7 +663,7 @@ static void manual_start(pantry_state_t *s, bool ground)
     if (!motor_start_mode(mask, PICK_MANUAL, false)) { local_stop(s, "manual start failed"); return; }
     s->phase = PICK_MANUAL;
     ++s->manual_runs;
-    ESP_LOGI(TAG, "MANUAL12 ON %u ms; [%s]", MOTOR_PULL_MS, PANTRY_ACTUATORS_ENABLED ? "BENCH" : "DRY RUN");
+    ESP_LOGI(TAG, "MANUAL12 ON %u ms; [%s]", (unsigned)MOTOR_PULL_MS, PANTRY_ACTUATORS_ENABLED ? "BENCH" : "DRY RUN");
 }
 
 static void service_manual(pantry_state_t *s)
@@ -658,6 +676,8 @@ static void service_manual(pantry_state_t *s)
         s->phase = PICK_IDLE;
         s->lane_mask = s->sr_mask = 0;
         ESP_LOGW(TAG, "MANUAL12 OFF; inspect carrier; CMD6 required before pick");
+    } else if (PANTRY_ACTUATORS_ENABLED && hw_ready) {
+        (void)sr_write(s->sr_mask);
     }
 }
 
@@ -715,7 +735,7 @@ static void service_button(pantry_state_t *s, bool fresh, bool ground, int64_t n
     s->sr_mask = mask;
     ++s->manual_runs;
     ESP_LOGI(TAG, "GPIO9: 12 motors ON while held, max %u ms; [%s]",
-             MOTOR_PULL_MS, PANTRY_ACTUATORS_ENABLED ? "BENCH" : "DRY RUN");
+             (unsigned)MOTOR_PULL_MS, PANTRY_ACTUATORS_ENABLED ? "BENCH" : "DRY RUN");
 }
 
 static void service_console(pantry_state_t *s, bool ground)
@@ -795,7 +815,7 @@ static void pantry_task(void *arg)
                 if (s.phase != PICK_IDLE || s.maintenance || (!run && previous_run)) abort_pick(&s, "LINK/CH5/CH9 STOP");
                 s.maintenance = false;
             } else if (s.phase == PICK_MANUAL ? dock_raw() : (!docked && s.phase != PICK_IDLE)) {
-                local_stop(&s, "DOCK CHANGE");
+                abort_pick(&s, "DOCK CHANGE");
             } else if (s.maintenance && dock_raw()) local_stop(&s, "DOCK in maintenance");
         }
         service_console(&s, ground);
@@ -861,5 +881,6 @@ void app_main(void)
         ESP_LOGE(TAG, "Task creation failed");
         return;
     }
-    ESP_LOGI(TAG, "Pantry V1.3 GPIO9 ONLINE/OFFLINE RESET GREEN ODD GREEN MOTOR DIAG OLD PCB SHIFT REGISTER; %s", PANTRY_ACTUATORS_ENABLED ? "BENCH ACTUATORS" : "DRY RUN");
+    ESP_LOGI(TAG, "Pantry V1.4 ELRS FIXED MOTOR-PULL OLD PCB SHIFT REGISTER; %s",
+             PANTRY_ACTUATORS_ENABLED ? "BENCH ACTUATORS" : "DRY RUN");
 }
